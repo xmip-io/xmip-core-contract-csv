@@ -5,6 +5,11 @@ field counts, balanced quotes — and conformance, when a layout is named, is
 every row against that layout's columns and types (ADR-0042). A technology of
 [xmip-core-contract](https://github.com/IlleNilsson/xmip-core-contract).
 
+A Stream is validated a record at a time through the Foundation's record
+walk streamed (`message::record`'s `read_records`), a piece and the record
+that straddles it held at a time, never the whole Stream, so it holds in
+bounded memory whatever its length (open problem 50, 2026-12-02).
+
 Declared and not yet written; `architecture.toml` carries the maturity.
 
 ## The declaration

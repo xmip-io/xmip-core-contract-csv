@@ -21,11 +21,14 @@ stream = { workspace = true, optional = true }
 # The record walk the CSV shape sections by; this contract holds what it finds
 # to the header (open-problems.md, problem 25, row d).
 message = { workspace = true, optional = true }
+# Where a record lies, by line, counted as the XML contract counts
+# (`codec::place`).
+codec = { workspace = true, optional = true }
 
 [features]
 # The code and its declaration: the contract guide,
 # module/core/capability/contract/doc/adding-a-contract.md.
-default = ["declaration", "dep:contract", "dep:stream", "dep:message"]
+default = ["declaration", "dep:contract", "dep:stream", "dep:message", "dep:codec"]
 # The declaration alone.
 declaration = []
 

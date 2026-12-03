@@ -12,6 +12,13 @@
 //! break the shape accepted, and took a quote anywhere in a field as opening
 //! one (open-problems.md, problem 25, row d).
 //!
+//! **Validated a record at a time, never whole** (open problem 50, the
+//! owner, 2026-12-02: *Yes, go ahead*): the Stream is read through the
+//! walk streamed (`message::record`'s `read_records`), a piece and the
+//! record that straddles it held at a time, so it holds in bounded memory
+//! whatever its length. Bytes that are not text are an error where the walk
+//! meets them; until 2026-12-02 the Stream was read whole and held so.
+//!
 //! **Built with its `declaration` feature alone** the crate is
 //! [`declaration`].
 
@@ -21,14 +28,19 @@ pub mod declaration;
 #[cfg(feature = "default")]
 use contract::{
     Contract, ContractDescriptor, ContractError, ContractFactory, ContractId, ValidationIssue,
-    ValidationResult,
+    ValidationResult, unread,
 };
 #[cfg(feature = "default")]
-use message::record::{self, Delimited};
+use message::record::{self, Delimited, Record, Walked};
 #[cfg(feature = "default")]
 use stream::Stream;
 #[cfg(feature = "default")]
 use xcore::settings::Settings;
+
+/// The bytes the walk reads a Stream in: a piece, and the record that
+/// straddles it, are what validating it holds.
+#[cfg(feature = "default")]
+const PIECE: usize = 64 * 1024;
 
 /// The CSV contract.
 #[cfg(feature = "default")]
@@ -72,38 +84,77 @@ impl Contract for Csv {
     }
 
     fn validate(&self, stream: &Stream) -> Result<ValidationResult, ContractError> {
-        text(stream)?;
-        let bytes = stream.load()?;
-        let mut issues = Vec::new();
-        let mut expected: Option<usize> = None;
-
-        for walked in Delimited::default().records(bytes) {
-            let found = match walked {
-                Ok(found) => found,
-                // The walk cannot say where the next record starts once one
-                // cannot be cut, so the first malformed record is the last
-                // one read.
-                Err((reason, at)) => {
-                    issues.push(ValidationIssue::at("malformed", reason, line_of(bytes, at)));
-                    break;
-                }
-            };
-            if found.range.is_empty() {
-                continue;
-            }
-            let count = found.fields.len();
-            match expected {
-                None => expected = Some(count),
-                Some(want) if count != want => issues.push(ValidationIssue::at(
-                    "field-count",
-                    format!("row has {count} fields, the header has {want}"),
-                    line_of(bytes, found.range.start),
-                )),
-                Some(_) => {}
+        let mut reader = stream.reader().map_err(unread)?;
+        let mut walk = Walk::default();
+        let walked = Delimited::default()
+            .read_records(&mut reader, PIECE, |bytes, found| walk.take(bytes, found));
+        match walked {
+            Ok(()) => {}
+            Err(Walked::Refused(error)) => return Err(error),
+            Err(Walked::Read(failed)) => return Err(unread(failed)),
+            // The walk cannot say where the next record starts once one
+            // cannot be cut, so the first malformed record is the last one
+            // read; the line it stopped on is read again from the start.
+            Err(Walked::Stopped(reason, at)) => {
+                let line = line_of(stream, at)?;
+                walk.issues
+                    .push(ValidationIssue::at("malformed", reason, line));
             }
         }
+        Ok(ValidationResult::of(walk.issues))
+    }
+}
 
-        Ok(ValidationResult::of(issues))
+/// What the walk has found so far: where the next record begins, in bytes
+/// and in the line breaks before it, the field count the first record set,
+/// and every issue.
+#[cfg(feature = "default")]
+#[derive(Default)]
+struct Walk {
+    at: u64,
+    lines: usize,
+    expected: Option<usize>,
+    issues: Vec<ValidationIssue>,
+}
+
+#[cfg(feature = "default")]
+impl Walk {
+    /// `found`, whose ranges index `bytes`, its text checked and its fields
+    /// held to the first record's count; a record that carries a line break
+    /// is placed by the line it opens on.
+    fn take(&mut self, bytes: &[u8], found: &Record) -> Result<(), ContractError> {
+        let written = &bytes[found.range.clone()];
+        record::text(written).map_err(|(reason, at)| not_text(reason, self.at + at as u64))?;
+        let line = self.lines + 1;
+        let ended = ending(&bytes[found.range.end..]);
+        self.at += (written.len() + ended) as u64;
+        self.lines += codec::place::line_breaks(written);
+        self.lines += usize::from(ended > 0);
+        if written.is_empty() {
+            return Ok(());
+        }
+        let count = found.fields.len();
+        match self.expected {
+            None => self.expected = Some(count),
+            Some(want) if count != want => self.issues.push(ValidationIssue::at(
+                "field-count",
+                format!("row has {count} fields, the header has {want}"),
+                format!("line {line}"),
+            )),
+            Some(_) => {}
+        }
+        Ok(())
+    }
+}
+
+/// The bytes of the line break that ends a record, `after` it: two for CR
+/// LF, one for LF, none where the Stream ends.
+#[cfg(feature = "default")]
+fn ending(after: &[u8]) -> usize {
+    if after.starts_with(b"\r\n") {
+        2
+    } else {
+        usize::from(after.first() == Some(&b'\n'))
     }
 }
 
@@ -136,20 +187,23 @@ impl ContractFactory for CsvFactory {
 /// CSV is text; bytes that are not are an error, not an issue.
 #[cfg(feature = "default")]
 fn text(stream: &Stream) -> Result<(), ContractError> {
-    record::text(stream.load()?).map_err(|(reason, at)| ContractError {
-        message: format!("not text: {reason} at byte {at}"),
-    })
+    record::text(stream.load()?).map_err(|(reason, at)| not_text(reason, at as u64))
 }
 
-/// Where byte `at` is, as the line it starts on: a record that carries a
-/// line break is found by the line it opens on.
+/// Bytes that are not text, at byte `at` of the Stream, for `reason`.
 #[cfg(feature = "default")]
-fn line_of(bytes: &[u8], at: usize) -> String {
-    // The pieces a split at every line feed makes are the lines so far.
-    let line = bytes[..at.min(bytes.len())]
-        .split(|byte| *byte == b'\n')
-        .count();
-    format!("line {line}")
+fn not_text(reason: &str, at: u64) -> ContractError {
+    ContractError::new(format!("not text: {reason} at byte {at}"))
+}
+
+/// Where byte `at` of the Stream is, as the line it is on, read again from
+/// the Stream's start a piece at a time (`codec::place`).
+#[cfg(feature = "default")]
+fn line_of(stream: &Stream, at: u64) -> Result<String, ContractError> {
+    let again = stream.reader().map_err(unread)?;
+    let at = usize::try_from(at).unwrap_or(usize::MAX);
+    let (line, _) = codec::place::line_and_column_read(again, at).map_err(unread)?;
+    Ok(format!("line {line}"))
 }
 
 #[cfg(test)]
@@ -192,6 +246,41 @@ mod tests {
             .validate(&stream("a,b\n\"oops,z"))
             .expect("validates");
         assert_eq!(held.issues[0].code, "malformed");
+    }
+
+    #[test]
+    fn records_across_pieces_are_walked_whole_and_placed_by_the_lines_they_open_on() {
+        // Far more than a piece: a record with a quoted line break every
+        // seven thousand, one short row deep inside, and at the end one
+        // that cannot be cut, placed by reading the Stream again.
+        let mut text = String::from("a,b,c\n");
+        for row in 0..20_000 {
+            text.push_str(match row {
+                15_000 => "1,2\n",
+                _ if row % 7_000 == 0 => "\"two\nlines\",2,3\n",
+                _ => "1,2,3\n",
+            });
+        }
+        text.push_str("\"a\"b,c\n");
+        assert!(text.len() > PIECE, "a piece's edge crossed");
+        let held = Csv::new().validate(&stream(&text)).expect("validates");
+        let placed: Vec<(&str, &str)> = held
+            .issues
+            .iter()
+            .map(|issue| (issue.code.as_ref(), issue.path.as_deref().unwrap_or("")))
+            .collect();
+        assert_eq!(
+            placed,
+            [("field-count", "line 15005"), ("malformed", "line 20005")]
+        );
+    }
+
+    #[test]
+    fn bytes_that_are_not_text_are_an_error_at_their_byte_in_the_stream() {
+        let bytes = b"a,b\n1,2\n3,\x00\n".to_vec();
+        let nul = Stream::new(xcore::StreamId::new(1), bytes, None);
+        let refused = Csv::new().validate(&nul).expect_err("not text");
+        assert_eq!(refused.message, "not text: a NUL byte at byte 10");
     }
 
     #[test]
