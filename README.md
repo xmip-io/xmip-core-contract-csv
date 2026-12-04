@@ -3,7 +3,7 @@
 CSV contract: well-formedness is a parseable delimited file — consistent
 field counts, balanced quotes — and conformance, when a layout is named, is
 every row against that layout's columns and types (ADR-0042). A technology of
-[xmip-core-contract](https://github.com/IlleNilsson/xmip-core-contract).
+[xmip-core-contract](https://github.com/xmip-io/xmip-core-contract).
 
 A Stream is validated a record at a time through the Foundation's record
 walk streamed (`message::record`'s `read_records`), a piece and the record
@@ -31,4 +31,4 @@ nothing the contract capability does not.
 ## Verification
 
 The included workflow is manual-only and calls the versioned shared workflow at
-`IlleNilsson/.github@v1`.
+`xmip-io/.github@v1`.
