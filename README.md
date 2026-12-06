@@ -1,32 +1,22 @@
 # xmip-core-contract-csv
 
-CSV contract: well-formedness is a parseable delimited file — consistent
-field counts, balanced quotes — and conformance, when a layout is named, is
-every row against that layout's columns and types (ADR-0042). A technology of
-[xmip-core-contract](https://github.com/xmip-io/xmip-core-contract).
+The CSV (comma-separated values) content contract, the reference
+technology of [xmip-core-contract](https://github.com/xmip-io/xmip-core-contract):
+every non-empty record has as many fields as the first, the header. The
+records are the Foundation's walk, `message::record`, which the CSV shape
+sections by too: RFC 4180 quoting, `""` for a quote, and a quoted field may
+carry a line break. It takes no layout: every CSV is held to its own header.
 
-A Stream is validated a record at a time through the Foundation's record
-walk streamed (`message::record`'s `read_records`), a piece and the record
-that straddles it held at a time, never the whole Stream, so it holds in
-bounded memory whatever its length (open problem 50, 2026-12-02).
-
-Declared and not yet written; `architecture.toml` carries the maturity.
+A Stream is validated a record at a time through that walk streamed
+(`message::record`'s `read_records`), a piece and the record that straddles
+it held at a time, never the whole Stream, so it holds in bounded memory
+whatever its length (open problem 50).
 
 ## The declaration
 
-What a Location naming this contract is configured with is two `const`s in
-its `declaration` module, `src/declaration.rs`, beside the code, which its
-`ContractFactory` reads (ADR-0064, amendment 2026-11-26):
-`declaration::SETTINGS`, none, and `NAME`, `csv`, the name a Validate
-step's `format` names it by. Built with its `declaration` feature alone
-(`--no-default-features --features declaration`), the crate is those and
-nothing more: its code and every crate the code is built on are behind the
-default feature. So the library the surfaces load can carry it without the
-code, for the language server and the desktop to suggest and check a
-Location's contract settings though no node in their process loaded the
-technology, once the gathering crate of open problem 48 links it.
-`test/Declaration.Test.ps1` in the estate holds that the declaration builds
-nothing the contract capability does not.
+`src/declaration.rs`: `SETTINGS`, none, since every CSV is held to its own
+header, and `NAME`, `csv`, the word a Validate step's `format` names it by
+([Adding a contract](../doc/adding-a-contract.md#the-declaration)).
 
 ## Verification
 
