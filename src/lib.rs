@@ -44,6 +44,7 @@ const PIECE: usize = 64 * 1024;
 
 /// The CSV contract.
 #[cfg(feature = "default")]
+#[derive(Debug)]
 pub struct Csv {
     descriptor: ContractDescriptor,
 }
@@ -162,6 +163,7 @@ fn ending(after: &[u8]) -> usize {
 /// empty reference loads it, and anything else is refused rather than
 /// ignored.
 #[cfg(feature = "default")]
+#[derive(Debug)]
 pub struct CsvFactory;
 
 #[cfg(feature = "default")]
@@ -219,7 +221,7 @@ mod tests {
     fn consistent_rows_are_valid() {
         let held = Csv::new()
             .validate(&stream("a,b,c\n1,2,3\n4,5,6"))
-            .expect("validates");
+            .expect("a Stream in memory should be judged");
         assert!(held.valid, "issues: {:?}", held.issues);
     }
 
@@ -227,7 +229,7 @@ mod tests {
     fn a_short_row_is_an_issue() {
         let held = Csv::new()
             .validate(&stream("a,b,c\n1,2"))
-            .expect("validates");
+            .expect("a Stream in memory should be judged");
         assert!(!held.valid);
         assert_eq!(held.issues[0].code, "field-count");
     }
@@ -236,7 +238,7 @@ mod tests {
     fn quoted_commas_do_not_count_as_fields() {
         let held = Csv::new()
             .validate(&stream("a,b\n\"x,y\",z"))
-            .expect("validates");
+            .expect("a Stream in memory should be judged");
         assert!(held.valid, "issues: {:?}", held.issues);
     }
 
@@ -244,7 +246,7 @@ mod tests {
     fn an_unclosed_quote_is_malformed() {
         let held = Csv::new()
             .validate(&stream("a,b\n\"oops,z"))
-            .expect("validates");
+            .expect("a Stream in memory should be judged");
         assert_eq!(held.issues[0].code, "malformed");
     }
 
@@ -263,7 +265,9 @@ mod tests {
         }
         text.push_str("\"a\"b,c\n");
         assert!(text.len() > PIECE, "a piece's edge crossed");
-        let held = Csv::new().validate(&stream(&text)).expect("validates");
+        let held = Csv::new()
+            .validate(&stream(&text))
+            .expect("a Stream in memory should be judged");
         let placed: Vec<(&str, &str)> = held
             .issues
             .iter()
@@ -279,13 +283,19 @@ mod tests {
     fn bytes_that_are_not_text_are_an_error_at_their_byte_in_the_stream() {
         let bytes = b"a,b\n1,2\n3,\x00\n".to_vec();
         let nul = Stream::new(xcore::StreamId::new(1), bytes, None);
-        let refused = Csv::new().validate(&nul).expect_err("not text");
+        let refused = Csv::new()
+            .validate(&nul)
+            .expect_err("bytes that are not text should be refused");
         assert_eq!(refused.message, "not text: a NUL byte at byte 10");
     }
 
     #[test]
     fn a_comma_header_identifies_as_csv() {
-        assert!(Csv::new().identify(&stream("a,b,c")).expect("identifies"));
+        assert!(
+            Csv::new()
+                .identify(&stream("a,b,c"))
+                .expect("a Stream in memory should be looked at")
+        );
     }
 
     #[test]
@@ -295,7 +305,7 @@ mod tests {
         // record is found on the line it really starts on.
         let held = Csv::new()
             .validate(&stream("a,b\n\"two\nlines\",z\n1"))
-            .expect("validates");
+            .expect("a Stream in memory should be judged");
         assert_eq!(held.issues.len(), 1, "issues: {:?}", held.issues);
         assert_eq!(held.issues[0].code, "field-count");
         assert_eq!(held.issues[0].path.as_deref(), Some("line 4"));
@@ -307,12 +317,12 @@ mod tests {
         // contract took one anywhere as opening, and called `x"y` unclosed.
         let held = Csv::new()
             .validate(&stream("a,b\nx\"y,z"))
-            .expect("validates");
+            .expect("a Stream in memory should be judged");
         assert!(held.valid, "issues: {:?}", held.issues);
 
         let held = Csv::new()
             .validate(&stream("a,b\n\"x\"y,z"))
-            .expect("validates");
+            .expect("a Stream in memory should be judged");
         assert_eq!(held.issues[0].code, "malformed");
     }
 
@@ -321,7 +331,9 @@ mod tests {
         use declaration::SETTINGS;
         use xcore::settings::{Applies, given};
         SETTINGS.assert_sound();
-        let bare = CsvFactory.open(Applies::Both, &[]).expect("bare");
+        let bare = CsvFactory
+            .open(Applies::Both, &[])
+            .expect("no setting should load the bare contract");
         assert_eq!(bare.descriptor().id.0, "csv");
         assert!(
             CsvFactory.load("orders").is_err(),
@@ -330,7 +342,7 @@ mod tests {
         let refused = CsvFactory
             .open(Applies::Receive, &[given("reference", "orders")])
             .err()
-            .expect("an undeclared setting is refused");
+            .expect("an undeclared setting should be refused");
         assert!(refused.message.contains("reference"), "{}", refused.message);
     }
 }
