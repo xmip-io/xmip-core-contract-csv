@@ -319,17 +319,16 @@ mod tests {
     #[test]
     fn csv_declares_its_settings_and_reads_through_them() {
         use declaration::SETTINGS;
-        use xcore::settings::{Applies, Given};
-        assert!(SETTINGS.problems().is_empty(), "{:?}", SETTINGS.problems());
+        use xcore::settings::{Applies, given};
+        SETTINGS.assert_sound();
         let bare = CsvFactory.open(Applies::Both, &[]).expect("bare");
         assert_eq!(bare.descriptor().id.0, "csv");
         assert!(
             CsvFactory.load("orders").is_err(),
             "a reference csv cannot read"
         );
-        let given = [("reference".to_string(), Given::Text("orders".to_string()))];
         let refused = CsvFactory
-            .open(Applies::Receive, &given)
+            .open(Applies::Receive, &[given("reference", "orders")])
             .err()
             .expect("an undeclared setting is refused");
         assert!(refused.message.contains("reference"), "{}", refused.message);
