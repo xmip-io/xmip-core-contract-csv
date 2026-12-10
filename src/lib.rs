@@ -1,4 +1,11 @@
 #![forbid(unsafe_code)]
+// A Party's bytes are read here: every offset, length and index is checked
+// and refused when it does not fit, never wrapped or a panic; the tests'
+// own made-up bytes are left to them.
+#![cfg_attr(
+    not(test),
+    warn(clippy::arithmetic_side_effects, clippy::indexing_slicing)
+)]
 
 //! The CSV content contract — a technology of `xmip-core-contract`.
 //!
@@ -44,6 +51,7 @@ const PIECE: usize = 64 * 1024;
 
 /// The CSV contract.
 #[cfg(feature = "default")]
+#[derive(Debug)]
 pub struct Csv {
     descriptor: ContractDescriptor,
 }
@@ -77,10 +85,13 @@ impl Contract for Csv {
 
     fn identify(&self, stream: &Stream) -> Result<bool, ContractError> {
         text(stream)?;
-        let bytes = stream.load()?;
-        Ok(record::lines(bytes)
-            .first()
-            .is_some_and(|header| bytes[header.clone()].contains(&b',')))
+        // The header is the first line, read where it lies; no line after
+        // it is cut.
+        Ok(stream
+            .load()?
+            .split(|byte| *byte == b'\n')
+            .next()
+            .is_some_and(|header| header.contains(&b',')))
     }
 
     fn validate(&self, stream: &Stream) -> Result<ValidationResult, ContractError> {
@@ -123,13 +134,24 @@ impl Walk {
     /// held to the first record's count; a record that carries a line break
     /// is placed by the line it opens on.
     fn take(&mut self, bytes: &[u8], found: &Record) -> Result<(), ContractError> {
-        let written = &bytes[found.range.clone()];
-        record::text(written).map_err(|(reason, at)| not_text(reason, self.at + at as u64))?;
-        let line = self.lines + 1;
-        let ended = ending(&bytes[found.range.end..]);
-        self.at += (written.len() + ended) as u64;
-        self.lines += codec::place::line_breaks(written);
-        self.lines += usize::from(ended > 0);
+        let (Some(written), Some(after)) =
+            (bytes.get(found.range.clone()), bytes.get(found.range.end..))
+        else {
+            return Err(ContractError::new(
+                "the walk placed a record outside the piece it read",
+            ));
+        };
+        if let Err((reason, at)) = record::text(written) {
+            return Err(not_text(reason, past(self.at, at)?));
+        }
+        let line = self.lines.checked_add(1).ok_or_else(too_long)?;
+        let ended = ending(after);
+        self.at = past(past(self.at, written.len())?, ended)?;
+        self.lines = self
+            .lines
+            .checked_add(codec::place::line_breaks(written))
+            .and_then(|lines| lines.checked_add(usize::from(ended > 0)))
+            .ok_or_else(too_long)?;
         if written.is_empty() {
             return Ok(());
         }
@@ -162,6 +184,7 @@ fn ending(after: &[u8]) -> usize {
 /// empty reference loads it, and anything else is refused rather than
 /// ignored.
 #[cfg(feature = "default")]
+#[derive(Debug)]
 pub struct CsvFactory;
 
 #[cfg(feature = "default")]
@@ -187,7 +210,10 @@ impl ContractFactory for CsvFactory {
 /// CSV is text; bytes that are not are an error, not an issue.
 #[cfg(feature = "default")]
 fn text(stream: &Stream) -> Result<(), ContractError> {
-    record::text(stream.load()?).map_err(|(reason, at)| not_text(reason, at as u64))
+    match record::text(stream.load()?) {
+        Ok(()) => Ok(()),
+        Err((reason, at)) => Err(not_text(reason, past(0, at)?)),
+    }
 }
 
 /// Bytes that are not text, at byte `at` of the Stream, for `reason`.
@@ -196,12 +222,30 @@ fn not_text(reason: &str, at: u64) -> ContractError {
     ContractError::new(format!("not text: {reason} at byte {at}"))
 }
 
+/// The byte `by` bytes past byte `at`: refused where it does not fit a
+/// count of the Stream's bytes, never wrapped.
+#[cfg(feature = "default")]
+fn past(at: u64, by: usize) -> Result<u64, ContractError> {
+    u64::try_from(by)
+        .ok()
+        .and_then(|by| at.checked_add(by))
+        .ok_or_else(too_long)
+}
+
+/// A Stream longer than this machine counts its bytes or lines in.
+#[cfg(feature = "default")]
+fn too_long() -> ContractError {
+    ContractError::new("the Stream is longer than its bytes and lines are counted in")
+}
+
 /// Where byte `at` of the Stream is, as the line it is on, read again from
 /// the Stream's start a piece at a time (`codec::place`).
 #[cfg(feature = "default")]
 fn line_of(stream: &Stream, at: u64) -> Result<String, ContractError> {
     let again = stream.reader().map_err(unread)?;
-    let at = usize::try_from(at).unwrap_or(usize::MAX);
+    let Ok(at) = usize::try_from(at) else {
+        return Err(too_long());
+    };
     let (line, _) = codec::place::line_and_column_read(again, at).map_err(unread)?;
     Ok(format!("line {line}"))
 }
@@ -219,7 +263,7 @@ mod tests {
     fn consistent_rows_are_valid() {
         let held = Csv::new()
             .validate(&stream("a,b,c\n1,2,3\n4,5,6"))
-            .expect("validates");
+            .expect("a Stream in memory should be judged");
         assert!(held.valid, "issues: {:?}", held.issues);
     }
 
@@ -227,7 +271,7 @@ mod tests {
     fn a_short_row_is_an_issue() {
         let held = Csv::new()
             .validate(&stream("a,b,c\n1,2"))
-            .expect("validates");
+            .expect("a Stream in memory should be judged");
         assert!(!held.valid);
         assert_eq!(held.issues[0].code, "field-count");
     }
@@ -236,7 +280,7 @@ mod tests {
     fn quoted_commas_do_not_count_as_fields() {
         let held = Csv::new()
             .validate(&stream("a,b\n\"x,y\",z"))
-            .expect("validates");
+            .expect("a Stream in memory should be judged");
         assert!(held.valid, "issues: {:?}", held.issues);
     }
 
@@ -244,7 +288,7 @@ mod tests {
     fn an_unclosed_quote_is_malformed() {
         let held = Csv::new()
             .validate(&stream("a,b\n\"oops,z"))
-            .expect("validates");
+            .expect("a Stream in memory should be judged");
         assert_eq!(held.issues[0].code, "malformed");
     }
 
@@ -263,7 +307,9 @@ mod tests {
         }
         text.push_str("\"a\"b,c\n");
         assert!(text.len() > PIECE, "a piece's edge crossed");
-        let held = Csv::new().validate(&stream(&text)).expect("validates");
+        let held = Csv::new()
+            .validate(&stream(&text))
+            .expect("a Stream in memory should be judged");
         let placed: Vec<(&str, &str)> = held
             .issues
             .iter()
@@ -279,13 +325,19 @@ mod tests {
     fn bytes_that_are_not_text_are_an_error_at_their_byte_in_the_stream() {
         let bytes = b"a,b\n1,2\n3,\x00\n".to_vec();
         let nul = Stream::new(xcore::StreamId::new(1), bytes, None);
-        let refused = Csv::new().validate(&nul).expect_err("not text");
+        let refused = Csv::new()
+            .validate(&nul)
+            .expect_err("bytes that are not text should be refused");
         assert_eq!(refused.message, "not text: a NUL byte at byte 10");
     }
 
     #[test]
     fn a_comma_header_identifies_as_csv() {
-        assert!(Csv::new().identify(&stream("a,b,c")).expect("identifies"));
+        assert!(
+            Csv::new()
+                .identify(&stream("a,b,c"))
+                .expect("a Stream in memory should be looked at")
+        );
     }
 
     #[test]
@@ -295,7 +347,7 @@ mod tests {
         // record is found on the line it really starts on.
         let held = Csv::new()
             .validate(&stream("a,b\n\"two\nlines\",z\n1"))
-            .expect("validates");
+            .expect("a Stream in memory should be judged");
         assert_eq!(held.issues.len(), 1, "issues: {:?}", held.issues);
         assert_eq!(held.issues[0].code, "field-count");
         assert_eq!(held.issues[0].path.as_deref(), Some("line 4"));
@@ -307,12 +359,12 @@ mod tests {
         // contract took one anywhere as opening, and called `x"y` unclosed.
         let held = Csv::new()
             .validate(&stream("a,b\nx\"y,z"))
-            .expect("validates");
+            .expect("a Stream in memory should be judged");
         assert!(held.valid, "issues: {:?}", held.issues);
 
         let held = Csv::new()
             .validate(&stream("a,b\n\"x\"y,z"))
-            .expect("validates");
+            .expect("a Stream in memory should be judged");
         assert_eq!(held.issues[0].code, "malformed");
     }
 
@@ -321,7 +373,9 @@ mod tests {
         use declaration::SETTINGS;
         use xcore::settings::{Applies, given};
         SETTINGS.assert_sound();
-        let bare = CsvFactory.open(Applies::Both, &[]).expect("bare");
+        let bare = CsvFactory
+            .open(Applies::Both, &[])
+            .expect("no setting should load the bare contract");
         assert_eq!(bare.descriptor().id.0, "csv");
         assert!(
             CsvFactory.load("orders").is_err(),
@@ -330,7 +384,7 @@ mod tests {
         let refused = CsvFactory
             .open(Applies::Receive, &[given("reference", "orders")])
             .err()
-            .expect("an undeclared setting is refused");
+            .expect("an undeclared setting should be refused");
         assert!(refused.message.contains("reference"), "{}", refused.message);
     }
 }
