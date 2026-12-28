@@ -25,6 +25,8 @@
 //! record that straddles it held at a time, so it holds in bounded memory
 //! whatever its length. Bytes that are not text are an error where the walk
 //! meets them; until 2026-12-02 the Stream was read whole and held so.
+//! The first records of another field count are each an issue, up to
+//! [`MOST`]; the rest are counted, and one last issue says how many.
 //!
 //! **Built with its `declaration` feature alone** the crate is
 //! [`declaration`].
@@ -48,6 +50,11 @@ use xcore::settings::Settings;
 /// straddles it, are what validating it holds.
 #[cfg(feature = "default")]
 const PIECE: usize = 64 * 1024;
+
+/// The most records of another field count named one by one: how many a
+/// file holds is its sender's to choose.
+#[cfg(feature = "default")]
+const MOST: usize = 100;
 
 /// The CSV contract.
 #[cfg(feature = "default")]
@@ -99,6 +106,7 @@ impl Contract for Csv {
         let mut walk = Walk::default();
         let walked = Delimited::default()
             .read_records(&mut reader, PIECE, |bytes, found| walk.take(bytes, found));
+        walk.say_the_rest();
         match walked {
             Ok(()) => {}
             Err(Walked::Refused(error)) => return Err(error),
@@ -118,7 +126,8 @@ impl Contract for Csv {
 
 /// What the walk has found so far: where the next record begins, in bytes
 /// and in the line breaks before it, the field count the first record set,
-/// and every issue.
+/// the issues, and how many records of another count are past the most
+/// named.
 #[cfg(feature = "default")]
 #[derive(Default)]
 struct Walk {
@@ -126,6 +135,7 @@ struct Walk {
     lines: usize,
     expected: Option<usize>,
     issues: Vec<ValidationIssue>,
+    unnamed: usize,
 }
 
 #[cfg(feature = "default")]
@@ -158,6 +168,9 @@ impl Walk {
         let count = found.fields.len();
         match self.expected {
             None => self.expected = Some(count),
+            Some(want) if count != want && self.issues.len() >= MOST => {
+                self.unnamed = self.unnamed.saturating_add(1);
+            }
             Some(want) if count != want => self.issues.push(ValidationIssue::at(
                 "field-count",
                 format!("row has {count} fields, the header has {want}"),
@@ -166,6 +179,20 @@ impl Walk {
             Some(_) => {}
         }
         Ok(())
+    }
+
+    /// One issue for the records of another field count past the most
+    /// named, where there are any.
+    fn say_the_rest(&mut self) {
+        if self.unnamed > 0 {
+            let message = format!(
+                "{} more rows have another number of fields than the header; the first {MOST} \
+                 are named",
+                self.unnamed
+            );
+            self.issues
+                .push(ValidationIssue::new("field-count", message, None));
+        }
     }
 }
 
@@ -274,6 +301,25 @@ mod tests {
             .expect("a Stream in memory should be judged");
         assert!(!held.valid);
         assert_eq!(held.issues[0].code, "field-count");
+    }
+
+    #[test]
+    fn a_file_of_short_rows_names_the_most_and_counts_the_rest() {
+        let judged = |rows: usize| {
+            let text = format!("a,b\n{}", "1\n".repeat(rows));
+            let held = Csv::new().validate(&stream(&text));
+            held.expect("a Stream in memory should be judged").issues
+        };
+        assert_eq!(judged(MOST).len(), MOST);
+        let issues = judged(20_000);
+        assert_eq!(issues.len(), MOST + 1);
+        assert_eq!(issues[MOST - 1].path.as_deref(), Some("line 101"));
+        assert_eq!(issues[MOST].code, "field-count");
+        assert_eq!(
+            issues[MOST].message,
+            "19900 more rows have another number of fields than the header; the first 100 \
+             are named"
+        );
     }
 
     #[test]
