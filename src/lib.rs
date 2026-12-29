@@ -71,7 +71,7 @@ impl Csv {
             descriptor: ContractDescriptor {
                 id: ContractId("csv".to_string()),
                 version: "1".to_string(),
-                representation: "text/csv".to_string(),
+                representation: codec::mime::CSV.to_string(),
             },
         }
     }
@@ -283,7 +283,7 @@ mod tests {
     use contract::fixture::stream_as;
 
     fn stream(text: &str) -> Stream {
-        stream_as(text, Some("text/csv"))
+        stream_as(text, Some(codec::mime::CSV))
     }
 
     #[test]
