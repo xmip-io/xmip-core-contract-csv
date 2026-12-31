@@ -42,7 +42,7 @@ use contract::{
 #[cfg(feature = "default")]
 use message::record::{self, Delimited, Record, Walked};
 #[cfg(feature = "default")]
-use stream::Stream;
+use stream::XmipStream;
 #[cfg(feature = "default")]
 use xcore::settings::Settings;
 
@@ -90,7 +90,7 @@ impl Contract for Csv {
         &self.descriptor
     }
 
-    fn identify(&self, stream: &Stream) -> Result<bool, ContractError> {
+    fn identify(&self, stream: &XmipStream) -> Result<bool, ContractError> {
         text(stream)?;
         // The header is the first line, read where it lies; no line after
         // it is cut.
@@ -101,7 +101,7 @@ impl Contract for Csv {
             .is_some_and(|header| header.contains(&b',')))
     }
 
-    fn validate(&self, stream: &Stream) -> Result<ValidationResult, ContractError> {
+    fn validate(&self, stream: &XmipStream) -> Result<ValidationResult, ContractError> {
         let mut reader = stream.reader().map_err(unread)?;
         let mut walk = Walk::default();
         let walked = Delimited::default()
@@ -236,7 +236,7 @@ impl ContractFactory for CsvFactory {
 
 /// CSV is text; bytes that are not are an error, not an issue.
 #[cfg(feature = "default")]
-fn text(stream: &Stream) -> Result<(), ContractError> {
+fn text(stream: &XmipStream) -> Result<(), ContractError> {
     match record::text(stream.load()?) {
         Ok(()) => Ok(()),
         Err((reason, at)) => Err(not_text(reason, past(0, at)?)),
@@ -268,7 +268,7 @@ fn too_long() -> ContractError {
 /// Where byte `at` of the Stream is, as the line it is on, read again from
 /// the Stream's start a piece at a time (`codec::place`).
 #[cfg(feature = "default")]
-fn line_of(stream: &Stream, at: u64) -> Result<String, ContractError> {
+fn line_of(stream: &XmipStream, at: u64) -> Result<String, ContractError> {
     let again = stream.reader().map_err(unread)?;
     let Ok(at) = usize::try_from(at) else {
         return Err(too_long());
@@ -282,7 +282,7 @@ mod tests {
     use super::*;
     use contract::fixture::stream_as;
 
-    fn stream(text: &str) -> Stream {
+    fn stream(text: &str) -> XmipStream {
         stream_as(text, Some(codec::mime::CSV))
     }
 
@@ -370,7 +370,7 @@ mod tests {
     #[test]
     fn bytes_that_are_not_text_are_an_error_at_their_byte_in_the_stream() {
         let bytes = b"a,b\n1,2\n3,\x00\n".to_vec();
-        let nul = Stream::new(xcore::StreamId::new(1), bytes, None);
+        let nul = XmipStream::new(xcore::XmipStreamId::new(1), bytes, None);
         let refused = Csv::new()
             .validate(&nul)
             .expect_err("bytes that are not text should be refused");
